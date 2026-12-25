@@ -1,6 +1,6 @@
 import type { MetadataRoute } from "next";
 
-const BASE_URL = "https://harusi-kadi.vercel.app";
+const BASE_URL = "https://harusi.norzah.dev";
 
 export default function sitemap(): MetadataRoute.Sitemap {
   return [
