@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Image,
   FileDown,
@@ -10,14 +10,11 @@ import {
   Heart,
   Copy,
   Check,
-  WifiOff,
   MessageSquare,
   Users,
   X,
-  Clock,
   CheckCircle2,
   XCircle,
-  Download,
   Loader2,
   Smartphone,
   AlertTriangle,
@@ -38,12 +35,9 @@ import {
   WidthType,
   PageOrientation,
 } from "docx";
-import * as XLSX from "xlsx";
 import { InvitationData, ExcelContact } from "../types";
 import { useLanguage } from "@/lib/i18n/LanguageContext";
 
-const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || "";
-const SECONDS_PER_MSG = 4;
 
 interface ActionButtonsProps {
   data: InvitationData;
@@ -51,25 +45,6 @@ interface ActionButtonsProps {
   excelData: ExcelContact[] | null;
   onUpdateData: React.Dispatch<React.SetStateAction<InvitationData>>;
 }
-
-interface FailedContact {
-  name: string;
-  phone: string;
-  reason: string;
-}
-
-interface ProgressPayload {
-  sent: number;
-  total: number;
-  current: string;
-  success: number;
-  failed: number;
-  done: boolean;
-  failures?: FailedContact[];
-  errors?: FailedContact[];
-}
-
-type WhatsAppStatus = "checking" | "connected" | "disconnected" | "unreachable";
 
 interface DeliveryReport {
   messageId: string;
@@ -114,28 +89,6 @@ const formatSwahiliDateShort = (dateStr: string) => {
     return dateStr;
   }
 };
-
-// ─── Format seconds into readable time ─────────────────────────────────────
-const formatTime = (seconds: number): string => {
-  if (seconds < 60) return `${seconds}s`;
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return s > 0 ? `${m}dk ${s}s` : `${m} dakika`;
-};
-
-// ─── Browser notification helper ────────────────────────────────────────────
-// Fires a desktop notification only when the tab is hidden (user switched away).
-function fireNotification(title: string, body: string) {
-  if (typeof window === 'undefined') return;
-  if (!('Notification' in window)) return;
-  if (Notification.permission !== 'granted') return;
-  if (!document.hidden) return;
-  try {
-    new Notification(title, { body, icon: '/favicon.ico' });
-  } catch {
-    // iOS Safari and some sandboxed environments throw even when the API exists
-  }
-}
 
 // ─── SMS style types & helpers ──────────────────────────────────────────────
 type SmsStyle = 'short' | 'detailed';
@@ -234,19 +187,6 @@ export default function ActionButtons({ data, cardRef, excelData, onUpdateData }
   const [whatsappError, setWhatsappError] = useState("");
   const [copyToast, setCopyToast] = useState(false);
 
-  // ── Backend / bulk send states ────────────────────────────────────────────
-  const [waStatus, setWaStatus] = useState<WhatsAppStatus>("checking");
-  const [qrCode, setQrCode] = useState<string>("");
-  const [backendOffline, setBackendOffline] = useState(false);
-  const [isSending, setIsSending] = useState(false);
-  const [sendingProgress, setSendingProgress] = useState<ProgressPayload | null>(null);
-  const [showModal, setShowModal] = useState(false);
-  const [captureProgress, setCaptureProgress] = useState<{ current: number; total: number; name: string } | null>(null);
-  const sessionIdRef = useRef<string>("");
-  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const cancelRef = useRef(false);
-  const [isCancelled, setIsCancelled] = useState(false);
-
   const hasBulkContacts = !!(excelData && excelData.length > 0);
 
   // ── SMS composer state ─────────────────────────────────────────────────────
@@ -259,11 +199,6 @@ export default function ActionButtons({ data, cardRef, excelData, onUpdateData }
   const [smsBulkMessage, setSmsBulkMessage] = useState("");
   const [smsBulkSending, setSmsBulkSending] = useState(false);
   const [smsBulkResult, setSmsBulkResult] = useState<{ sent: number; failed: number; done: boolean } | null>(null);
-
-  // ── SMS fallback state (after WhatsApp bulk failures) ──────────────────────
-  const [smsFallbackDismissed, setSmsFallbackDismissed] = useState(false);
-  const [smsFallbackSending, setSmsFallbackSending] = useState(false);
-  const [smsFallbackResult, setSmsFallbackResult] = useState<{ sent: number; failed: number; done: boolean } | null>(null);
 
   // ── Delivery status state ──────────────────────────────────────────────────
   const [checkingDelivery, setCheckingDelivery] = useState(false);
@@ -280,82 +215,12 @@ export default function ActionButtons({ data, cardRef, excelData, onUpdateData }
   const [reminderPhone, setReminderPhone] = useState('');
   const [reminderPhoneError, setReminderPhoneError] = useState('');
   const [reminderSending, setReminderSending] = useState(false);
-  const [reminderProgress, setReminderProgress] = useState<{ current: number; total: number } | null>(null);
   const [reminderResult, setReminderResult] = useState<{ sent: number; failed: number } | null>(null);
 
   // ── SMS style state ────────────────────────────────────────────────────────
   const [smsMessageStyle, setSmsMessageStyle] = useState<SmsStyle>('short');
-  const [smsFallbackMessageStyle, setSmsFallbackMessageStyle] = useState<SmsStyle>('short');
   const [smsDisclaimerOpen, setSmsDisclaimerOpen] = useState(false);
   const [smsMessageEdited, setSmsMessageEdited] = useState(false);
-
-  // ── Poll WhatsApp status ──────────────────────────────────────────────────
-  const checkStatus = useCallback(async () => {
-    if (!BACKEND_URL) {
-      setBackendOffline(true);
-      setWaStatus("unreachable");
-      return;
-    }
-    try {
-      const res = await fetch(`${BACKEND_URL}/status`, { headers: { 'x-api-key': process.env.NEXT_PUBLIC_WHATSAPP_API_KEY || '' }, signal: AbortSignal.timeout(4000) });
-      if (!res.ok) throw new Error("not ok");
-      const json = await res.json();
-      setBackendOffline(false);
-      if (json.connected) {
-        setWaStatus("connected");
-        setQrCode("");
-      } else {
-        setWaStatus("disconnected");
-        setQrCode(json.qr || "");
-      }
-    } catch {
-      setBackendOffline(true);
-      setWaStatus("unreachable");
-    }
-  }, []);
-
-  // Only poll when bulk contacts are present
-  useEffect(() => {
-    if (!hasBulkContacts) return;
-    checkStatus();
-    const id = setInterval(checkStatus, 10_000);
-    return () => clearInterval(id);
-  }, [hasBulkContacts, checkStatus]);
-
-  // ── Stop progress polling ─────────────────────────────────────────────────
-  const stopPolling = () => {
-    if (pollIntervalRef.current) {
-      clearInterval(pollIntervalRef.current);
-      pollIntervalRef.current = null;
-    }
-  };
-
-  const handleCancelBulkSend = () => {
-    cancelRef.current = true;
-    setIsCancelled(true);
-    stopPolling();
-    setIsSending(false);
-    setCaptureProgress(null);
-    setSendingProgress(prev => prev ? { ...prev, done: true, current: '' } : null);
-    fireNotification(
-      language === 'en' ? 'Send cancelled' : 'Kutuma kumesimamishwa',
-      language === 'en'
-        ? 'WhatsApp bulk send was stopped by user.'
-        : 'Utumaji wa WhatsApp umesimamishwa na mtumiaji.'
-    );
-  };
-
-  const closeModal = () => {
-    setShowModal(false);
-    setSendingProgress(null);
-    setCaptureProgress(null);
-    setSmsFallbackDismissed(false);
-    setSmsFallbackSending(false);
-    setSmsFallbackResult(null);
-    setIsCancelled(false);
-    cancelRef.current = false;
-  };
-
 
   // ── Normalize a phone number to international format (255XXXXXXXXX) ────────
   const normalizePhone = (phone: string): string => {
@@ -364,269 +229,6 @@ export default function ActionButtons({ data, cardRef, excelData, onUpdateData }
     else if (cleaned.length === 9 && !cleaned.startsWith("255")) cleaned = "255" + cleaned;
     return cleaned;
   };
-
-  // ── Start bulk send ───────────────────────────────────────────────────────
-  const handleBulkSend = async () => {
-    if (!excelData || excelData.length === 0) return;
-    const sessionId = Date.now().toString();
-    sessionIdRef.current = sessionId;
-
-    // Pre-format all phone numbers to international format
-    const normalizedContacts = excelData.map(c => ({
-      name: c.name,
-      phone: normalizePhone(c.phone),
-    }));
-
-    // Request notification permission now — must be inside a user-gesture handler
-    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
-      Notification.requestPermission(); // fire-and-forget, don't block send
-    }
-
-    // Reset cancel state and open the modal immediately
-    cancelRef.current = false;
-    setIsCancelled(false);
-    setShowModal(true);
-    setCaptureProgress({ current: 0, total: normalizedContacts.length, name: "" });
-    // Initialize sendingProgress now so the modal renders during capture phase
-    setSendingProgress({ sent: 0, total: normalizedContacts.length, current: '', success: 0, failed: 0, done: false });
-
-    // ── Step 1: Capture a personalised card for every contact ───────────────
-    const originalName = data.jinaLaMwalikwa;
-    const contactsWithImages: { name: string; phone: string; cardImageBase64: string }[] = [];
-
-    try {
-      if (typeof window !== "undefined" && "fonts" in document) {
-        await document.fonts.ready;
-      }
-
-      for (let i = 0; i < normalizedContacts.length; i++) {
-        if (cancelRef.current) break;
-
-        const contact = normalizedContacts[i];
-
-        // Update the preview card with this contact's name
-        onUpdateData(prev => ({ ...prev, jinaLaMwalikwa: contact.name }));
-        setCaptureProgress({ current: i + 1, total: normalizedContacts.length, name: contact.name });
-
-        // Wait for React to re-render the card before capturing
-        await new Promise(r => setTimeout(r, 350));
-
-        const cardElement = cardRef.current;
-        if (!cardElement) throw new Error("Card element not found");
-
-        const canvas = await html2canvas(cardElement, {
-          scale: 1.5,          // was 2 — lower scale halves canvas memory
-          useCORS: true,
-          backgroundColor: "#FFFDF9",
-          logging: false,
-          allowTaint: true,
-        });
-
-        // JPEG at 0.8 quality is ~8-10x smaller than PNG — critical for large contact lists.
-        // Strip the data URL prefix ("data:image/jpeg;base64,") — whatsapp-web.js calls atob()
-        // directly on this string and atob() only accepts raw base64 without the prefix.
-        const imageBase64 = canvas.toDataURL("image/jpeg", 0.8).split(',')[1] ?? '';
-
-        // Free GPU/canvas memory immediately — don't hold 350 canvases at once
-        canvas.width = 0;
-        canvas.height = 0;
-
-        contactsWithImages.push({
-          name: contact.name,
-          phone: contact.phone,
-          cardImageBase64: imageBase64,
-        });
-
-        // Yield to event loop every 50 contacts so the GC can reclaim freed canvas memory
-        if ((i + 1) % 50 === 0) {
-          await new Promise(r => setTimeout(r, 80));
-        }
-      }
-    } catch (captureErr) {
-      console.error("Card capture failed:", captureErr);
-      onUpdateData(prev => ({ ...prev, jinaLaMwalikwa: originalName }));
-      setCaptureProgress(null);
-      setSendingProgress({
-        sent: 0,
-        total: normalizedContacts.length,
-        current: "",
-        success: 0,
-        failed: normalizedContacts.length,
-        done: true,
-        failures: normalizedContacts.map(c => ({
-          name: c.name,
-          phone: c.phone,
-          reason: "Imeshindwa kuandaa picha ya kadi",
-        })),
-      });
-      fireNotification(
-        language === 'en' ? 'Preparation failed ✗' : 'Kuandaa kumeshindwa ✗',
-        language === 'en'
-          ? 'Failed to prepare card images. Please try again.'
-          : 'Imeshindwa kuandaa picha za kadi. Tafadhali jaribu tena.'
-      );
-      return;
-    }
-
-    // Restore original name after all captures
-    onUpdateData(prev => ({ ...prev, jinaLaMwalikwa: originalName }));
-    setCaptureProgress(null);
-
-    // If user cancelled during image capture, bail out
-    if (cancelRef.current) {
-      setSendingProgress(prev => prev ? { ...prev, done: true, current: '' } : null);
-      fireNotification(
-        language === 'en' ? 'Send cancelled' : 'Kutuma kumesimamishwa',
-        language === 'en'
-          ? `WhatsApp send was stopped after preparing ${contactsWithImages.length} card(s).`
-          : `Utumaji umesimamishwa baada ya kuandaa kadi ${contactsWithImages.length}.`
-      );
-      return;
-    }
-
-    fireNotification(
-      language === 'en' ? 'Cards ready — sending now…' : 'Kadi ziko tayari — inatuma…',
-      language === 'en'
-        ? `${contactsWithImages.length} card(s) prepared. WhatsApp messages are now being sent.`
-        : `Kadi ${contactsWithImages.length} zimeandaliwa. Ujumbe wa WhatsApp unatumwa sasa.`
-    );
-
-    // ── Step 2 & 3: Send in chunks to stay under the backend body-size limit ──
-    // Each chunk is a separate /send-bulk call with its own sessionId.
-    // 30 contacts × ~50KB JPEG ≈ 1.5MB per POST — well under typical limits.
-    const CHUNK_SIZE = 30;
-    const chunks: (typeof contactsWithImages)[] = [];
-    for (let i = 0; i < contactsWithImages.length; i += CHUNK_SIZE) {
-      chunks.push(contactsWithImages.slice(i, i + CHUNK_SIZE));
-    }
-
-    setIsSending(true);
-    let successTotal = 0;
-    let failedTotal = 0;
-    const allFailures: FailedContact[] = [];
-
-    const weddingInfo = {
-      family: data.wafadhili || "Familia",
-      groomName: data.jinaLaKijana || "Maharusi",
-      brideName: data.jinaLaKijana || "",
-      weddingDate: data.tareheYaNdoa || "",
-      venue: data.mahaliPaNdoa || "",
-    };
-
-    for (let ci = 0; ci < chunks.length; ci++) {
-      if (cancelRef.current) break;
-
-      const chunk = chunks[ci];
-      const chunkSessionId = `${sessionId}_${ci}`;
-      sessionIdRef.current = chunkSessionId;
-
-      setSendingProgress({
-        sent: successTotal + failedTotal,
-        total: contactsWithImages.length,
-        current: chunk[0]?.name || "",
-        success: successTotal,
-        failed: failedTotal,
-        done: false,
-        failures: allFailures,
-      });
-
-      // POST this chunk
-      try {
-        const res = await fetch(`${BACKEND_URL}/send-bulk`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", 'x-api-key': process.env.NEXT_PUBLIC_WHATSAPP_API_KEY || '' },
-          body: JSON.stringify({
-            sessionId: chunkSessionId,
-            contacts: chunk,
-            cardImageBase64: chunk[0]?.cardImageBase64 || "",
-            weddingInfo,
-          }),
-        });
-
-        if (!res.ok) {
-          let errBody = "";
-          try {
-            const ct = res.headers.get("content-type") || "";
-            errBody = ct.includes("json") ? JSON.stringify(await res.json()) : await res.text();
-          } catch { errBody = "(hakuna maelezo)"; }
-          throw new Error(`HTTP ${res.status}: ${errBody}`);
-        }
-      } catch (err) {
-        const reason = err instanceof Error ? err.message : "Imeshindwa kuunganisha na seva";
-        console.error(`Chunk ${ci + 1}/${chunks.length} POST failed:`, reason);
-        failedTotal += chunk.length;
-        allFailures.push(...chunk.map(c => ({ name: c.name, phone: c.phone, reason })));
-        // Continue to the next chunk rather than aborting everything
-        continue;
-      }
-
-      // Poll this chunk until it reports done
-      await new Promise<void>((resolve) => {
-        const chunkInterval = setInterval(async () => {
-          if (cancelRef.current) {
-            clearInterval(chunkInterval);
-            resolve();
-            return;
-          }
-          try {
-            const res = await fetch(`${BACKEND_URL}/progress/${chunkSessionId}`, {
-              headers: { 'x-api-key': process.env.NEXT_PUBLIC_WHATSAPP_API_KEY || '' },
-              signal: AbortSignal.timeout(5000),
-            });
-            if (!res.ok) return;
-            const json: ProgressPayload = await res.json();
-
-            setSendingProgress({
-              sent: successTotal + failedTotal + (json.sent ?? 0),
-              total: contactsWithImages.length,
-              current: json.current || "",
-              success: successTotal + (json.success ?? 0),
-              failed: failedTotal + (json.failed ?? 0),
-              done: false,
-              failures: [...allFailures, ...(json.failures ?? json.errors ?? [])],
-            });
-
-            if (json.done) {
-              clearInterval(chunkInterval);
-              successTotal += json.success ?? 0;
-              failedTotal += json.failed ?? 0;
-              allFailures.push(...(json.failures ?? json.errors ?? []));
-              resolve();
-            }
-          } catch {
-            // ignore transient poll errors
-          }
-        }, 2000);
-
-        pollIntervalRef.current = chunkInterval;
-      });
-    }
-
-    // All chunks finished (or cancelled)
-    setIsSending(false);
-    setSendingProgress({
-      sent: successTotal + failedTotal,
-      total: contactsWithImages.length,
-      current: "",
-      success: successTotal,
-      failed: failedTotal,
-      done: true,
-      failures: allFailures,
-    });
-
-    if (!cancelRef.current) {
-      fireNotification(
-        failedTotal === 0
-          ? (language === 'en' ? 'All messages sent ✓' : 'Ujumbe wote umetumwa ✓')
-          : (language === 'en' ? 'Sending complete ⚠️' : 'Kutuma kumekamilika ⚠️'),
-        language === 'en'
-          ? `${successTotal} sent successfully${failedTotal > 0 ? `, ${failedTotal} failed` : ''}.`
-          : `${successTotal} zimetumwa${failedTotal > 0 ? `, ${failedTotal} zimeshindwa` : ''}.`
-      );
-    }
-  };
-
-  useEffect(() => () => stopPolling(), []);
 
   // Auto-fill both SMS messages on data/style/language change unless user has manually edited.
   // smsMessageEdited is intentionally excluded from deps — auto-fill should only fire on real data changes.
@@ -654,7 +256,6 @@ export default function ActionButtons({ data, cardRef, excelData, onUpdateData }
   const handleSendReminder = async () => {
     if (!reminderMessage.trim()) return;
     setReminderResult(null);
-    setReminderProgress(null);
 
     // Validate phone in single mode
     if (!hasBulkContacts) {
@@ -710,87 +311,9 @@ export default function ActionButtons({ data, cardRef, excelData, onUpdateData }
       return;
     }
 
-    // WhatsApp bulk reminder — chunked, no card images, passes custom message
-    const contacts = excelData!.map(c => ({
-      name: c.originalName || c.name,
-      phone: normalizePhone(c.phone),
-      cardImageBase64: '',
-    }));
-    const CHUNK_SIZE = 30;
-    const chunks: (typeof contacts)[] = [];
-    for (let i = 0; i < contacts.length; i += CHUNK_SIZE) chunks.push(contacts.slice(i, i + CHUNK_SIZE));
-
-    let successTotal = 0;
-    let failedTotal = 0;
-
-    for (let ci = 0; ci < chunks.length; ci++) {
-      const chunk = chunks[ci];
-      const chunkSessionId = `reminder_${Date.now()}_${ci}`;
-      setReminderProgress({ current: successTotal + failedTotal, total });
-
-      try {
-        const res = await fetch(`${BACKEND_URL}/send-bulk`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.NEXT_PUBLIC_WHATSAPP_API_KEY || '' },
-          body: JSON.stringify({
-            sessionId: chunkSessionId,
-            contacts: chunk,
-            message: reminderMessage,
-            weddingInfo: { family: data.wafadhili || 'Familia', groomName: data.jinaLaKijana || 'Maharusi' },
-          }),
-        });
-        if (!res.ok) { failedTotal += chunk.length; continue; }
-
-        await new Promise<void>((resolve) => {
-          const iv = setInterval(async () => {
-            try {
-              const pr = await fetch(`${BACKEND_URL}/progress/${chunkSessionId}`, {
-                headers: { 'x-api-key': process.env.NEXT_PUBLIC_WHATSAPP_API_KEY || '' },
-                signal: AbortSignal.timeout(5000),
-              });
-              if (!pr.ok) return;
-              const json: ProgressPayload = await pr.json();
-              setReminderProgress({ current: successTotal + failedTotal + (json.sent ?? 0), total });
-              if (json.done) {
-                clearInterval(iv);
-                successTotal += json.success ?? 0;
-                failedTotal += json.failed ?? 0;
-                resolve();
-              }
-            } catch { /* ignore */ }
-          }, 2000);
-        });
-      } catch {
-        failedTotal += chunk.length;
-      }
-    }
-
-    setReminderProgress(null);
-    setReminderResult({ sent: successTotal, failed: failedTotal });
+    // WhatsApp bulk reminders are click-to-send from the guest list (no backend).
     setReminderSending(false);
-  };
-
-  // ── Download failed contacts as Excel ────────────────────────────────────
-  const downloadFailedContacts = () => {
-    if (!failures.length) return;
-    const wb = XLSX.utils.book_new();
-    const rows = [
-      ["S/N", "Jina", "Simu", "Sababu ya Kushindwa"],
-      ...failures.map((f, i) => [i + 1, f.name, f.phone, f.reason]),
-    ];
-    const ws = XLSX.utils.aoa_to_sheet(rows);
-    ws["!cols"] = [{ wch: 6 }, { wch: 24 }, { wch: 16 }, { wch: 32 }];
-    XLSX.utils.book_append_sheet(wb, ws, "Waliopungukiwa");
-    const out = XLSX.write(wb, { bookType: "xlsx", type: "array" });
-    const blob = new Blob([out], { type: "application/octet-stream" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `Waliopungukiwa_${new Date().toISOString().slice(0, 10)}.xlsx`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    return;
   };
 
   // ── SMS single send ────────────────────────────────────────────────────────
@@ -884,30 +407,53 @@ export default function ActionButtons({ data, cardRef, excelData, onUpdateData }
     }
   };
 
-  // ── SMS fallback after WhatsApp failures ───────────────────────────────────
-  const handleSmsFallback = async () => {
-    setSmsFallbackSending(true);
-    try {
-      const res = await fetch("/api/sms/bulk", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contacts: failures,
-          message: buildSmsTemplate(smsFallbackMessageStyle, language, data.cardType ?? 'invitation', data),
-          cardType: data.cardType,
-        }),
-      });
-      const result = await res.json();
-      setSmsFallbackResult({ sent: result.sent ?? 0, failed: result.failed ?? 0, done: true });
-    } catch {
-      setSmsFallbackResult({ sent: 0, failed: failures.length, done: true });
-    } finally {
-      setSmsFallbackSending(false);
+  // ── WhatsApp click-to-send (no backend) ───────────────────────────────────
+  // Each guest gets a wa.me link with the message prefilled. "Sent" is only a
+  // local mark set when the button is tapped (stored in this browser).
+  const WA_SENT_KEY = 'harusi_wa_sent';
+  const [waKind, setWaKind] = useState<'invite' | 'reminder'>('invite');
+  // The list only renders after a contacts file is loaded (client-side), so reading storage here is hydration-safe.
+  const [waSent, setWaSent] = useState<Set<string>>(() => {
+    if (typeof window === 'undefined') return new Set();
+    try { return new Set(JSON.parse(localStorage.getItem(WA_SENT_KEY) || '[]') as string[]); } catch { return new Set(); }
+  });
+
+  const persistWaSent = (next: Set<string>) => {
+    setWaSent(next);
+    try { localStorage.setItem(WA_SENT_KEY, JSON.stringify([...next])); } catch { /* quota/private mode */ }
+  };
+
+  const waKey = (c: ExcelContact) => `${waKind}:${normalizePhone(c.phone)}:${c.originalName || c.name}`;
+  const markWaSent = (c: ExcelContact) => persistWaSent(new Set(waSent).add(waKey(c)));
+  const resetWaSent = () => {
+    const next = new Set([...waSent].filter(k => !k.startsWith(`${waKind}:`)));
+    persistWaSent(next);
+  };
+  const waSentCount = excelData ? excelData.filter(c => waSent.has(waKey(c))).length : 0;
+
+  // Optional public base URL for a per-guest card page, e.g. https://harusi.norzah.dev/k
+  // When unset no link is added to the message.
+  const CARD_LINK_BASE = process.env.NEXT_PUBLIC_CARD_LINK_BASE || '';
+
+  const buildWaMessage = (c: ExcelContact): string => {
+    if (waKind === 'reminder') {
+      return reminderMessage.split('{{name}}').join(c.originalName || c.name);
     }
+    let msg = generateWhatsAppMessage(c.name);
+    if (CARD_LINK_BASE) {
+      msg += `\n\n🔗 ${language === 'en' ? 'Your card' : 'Kadi yako'}: ${CARD_LINK_BASE}?mgeni=${encodeURIComponent(c.name)}`;
+    }
+    return msg;
+  };
+
+  const buildWaLink = (c: ExcelContact): string | null => {
+    const phone = normalizePhone(c.phone);
+    if (!(phone.startsWith('255') && phone.length === 12)) return null;
+    return `https://wa.me/${phone}?text=${encodeURIComponent(buildWaMessage(c))}`;
   };
 
   // ── WhatsApp message generator ────────────────────────────────────────────
-  const generateWhatsAppMessage = () => {
+  const generateWhatsAppMessage = (guestName: string = data.jinaLaMwalikwa) => {
     if (data.cardType === "contribution") {
       const wafadhili = data.wafadhili.trim() || "Familia ya Bw. John Nchwali Joel na Mercy Nchwali";
       const mahaliWafadhili = data.mahaliPaWafadhili.trim() ? ` wa ${data.mahaliPaWafadhili}` : " wa Ipagala -Dodoma";
@@ -915,7 +461,7 @@ export default function ActionButtons({ data, cardRef, excelData, onUpdateData }
       const uhusiano = data.uhusianoWaKijana?.trim() || "kijana wao mpendwa";
       const tarehe = data.tareheYaNdoa.trim() ? formatSwahiliDateShort(data.tareheYaNdoa) : "12/09/2026";
       const mahali = data.mahaliPaNdoa.trim() || "mjini Dodoma";
-      const mwalikwa = data.jinaLaMwalikwa.trim() || "Ndugu Mwalikwa";
+      const mwalikwa = guestName.trim() || "Ndugu Mwalikwa";
       const jinaAkaunti = data.jinaLaAkauntiYaMchango || "Mercy Joel Nchwali";
       const mwishoMchango = data.mwishoWaKutoaMchango.trim() ? formatSwahiliDateShort(data.mwishoWaKutoaMchango) : "30/08/2026";
 
@@ -946,7 +492,7 @@ export default function ActionButtons({ data, cardRef, excelData, onUpdateData }
     const kijana = data.jinaLaKijana.trim() || "Bright Mujulizi Kimaro";
     const tarehe = data.tareheYaNdoa.trim() ? formatSwahiliDate(data.tareheYaNdoa) : "[Siku ya Sherehe]";
     const mahali = data.mahaliPaNdoa.trim() || "[Ukumbi na Mahali pa Ibada]";
-    const mwalikwa = data.jinaLaMwalikwa.trim() || "Ndugu Mwalikwa";
+    const mwalikwa = guestName.trim() || "Ndugu Mwalikwa";
     const jinaAkaunti = data.jinaLaAkauntiYaMchango || "Mercy Joel Nchwali";
     const mwishoMchango = data.mwishoWaKutoaMchango.trim() ? formatSwahiliDate(data.mwishoWaKutoaMchango) : "";
     const hasPaymentDetails = data.ainaYaMchango.trim() || data.nambaYaSimuMchango.trim() || data.jinaLaAkauntiYaMchango.trim();
@@ -1213,22 +759,12 @@ export default function ActionButtons({ data, cardRef, excelData, onUpdateData }
   };
 
   const smsSenderId = data.cardType === 'contribution' ? 'MICHANGO' : 'HARUSI';
-  const currentStep = captureProgress ? 1 : (!sendingProgress?.done && !isCancelled) ? 2 : 3;
-
   const handleSmsStyleChange = (style: SmsStyle) => {
     setSmsMessageStyle(style);
     setSmsMessageEdited(false);
   };
 
   const isBatchMode = excelData && excelData.length > 0 && !data.jinaLaMwalikwa.trim();
-  const estimatedRemaining = sendingProgress
-    ? formatTime(Math.max(0, (sendingProgress.total - sendingProgress.sent) * SECONDS_PER_MSG))
-    : "";
-  const pct = sendingProgress && sendingProgress.total > 0
-    ? Math.round((sendingProgress.sent / sendingProgress.total) * 100)
-    : 0;
-  // Normalise backend field name: backend may send `errors` or `failures`
-  const failures: FailedContact[] = sendingProgress?.failures ?? sendingProgress?.errors ?? [];
 
   return (
     <div className="bg-ui-card rounded-2xl border border-ui-border shadow-sm p-6 space-y-6">
@@ -1794,11 +1330,10 @@ export default function ActionButtons({ data, cardRef, excelData, onUpdateData }
               ))}
             </div>
 
-            {/* WhatsApp bulk warning if disconnected */}
-            {reminderChannel === 'whatsapp' && hasBulkContacts && waStatus !== 'connected' && (
-              <div className="flex gap-2 p-2.5 rounded-xl bg-orange-50 border border-orange-200 text-orange-800 text-xs">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>{language === 'en' ? 'WhatsApp is not connected. Connect first in the section below.' : 'WhatsApp haijaunganishwa. Unganisha kwanza katika sehemu iliyo chini.'}</span>
+            {reminderChannel === 'whatsapp' && hasBulkContacts && (
+              <div className="flex gap-2 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
+                <MessageSquare className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{language === 'en' ? 'Use the guest list below (choose "Reminder") and tap Send on WhatsApp for each guest.' : 'Tumia orodha ya wageni iliyo chini (chagua "Kikumbusha") na bonyeza Tuma WhatsApp kwa kila mgeni.'}</span>
               </div>
             )}
 
@@ -1857,22 +1392,6 @@ export default function ActionButtons({ data, cardRef, excelData, onUpdateData }
               </p>
             </div>
 
-            {/* Progress (WhatsApp bulk only) */}
-            {reminderSending && reminderProgress && (
-              <div className="space-y-1.5">
-                <div className="flex justify-between text-[10px] text-ui-muted font-mono">
-                  <span>{language === 'en' ? 'Sending…' : 'Inatuma…'}</span>
-                  <span>{reminderProgress.current}/{reminderProgress.total}</span>
-                </div>
-                <div className="h-1.5 rounded-full bg-ui-bg overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-emerald-500 transition-all duration-500"
-                    style={{ width: `${(reminderProgress.current / reminderProgress.total) * 100}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
             {/* Result banner */}
             {reminderResult && (
               <div className={`flex items-start gap-2 p-3 rounded-xl border text-xs animate-toast-in ${
@@ -1896,7 +1415,7 @@ export default function ActionButtons({ data, cardRef, excelData, onUpdateData }
             <button
               type="button"
               onClick={handleSendReminder}
-              disabled={reminderSending || !reminderMessage.trim() || (reminderChannel === 'whatsapp' && hasBulkContacts && waStatus !== 'connected')}
+              disabled={reminderSending || !reminderMessage.trim() || (reminderChannel === 'whatsapp' && hasBulkContacts)}
               className={`w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-bold text-sm transition-all shadow-sm active:scale-[0.98] cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
                 reminderChannel === 'sms'
                   ? 'bg-amber-500 hover:bg-amber-600 text-white disabled:bg-stone-300'
@@ -1923,12 +1442,13 @@ export default function ActionButtons({ data, cardRef, excelData, onUpdateData }
       </div>
 
       {/* ═══════════════════════════════════════════════════
-          BULK WHATSAPP SEND SECTION
-          (only visible when contacts are loaded)
+          WHATSAPP CLICK-TO-SEND (per guest, no backend)
+          Opens wa.me with the message prefilled; guest is
+          marked as sent locally once tapped.
       ═══════════════════════════════════════════════════ */}
       {hasBulkContacts && (
         <div className="border-t border-ui-border pt-5 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-start justify-between gap-3 flex-wrap">
             <div>
               <h4 className="text-sm font-bold text-ui-text flex items-center gap-2">
                 <MessageSquare className="w-4 h-4 text-emerald-600" />
@@ -1937,102 +1457,80 @@ export default function ActionButtons({ data, cardRef, excelData, onUpdateData }
               <p className="text-xs text-ui-muted mt-0.5 flex items-center gap-1">
                 <Users className="w-3.5 h-3.5" />
                 {tr('bulkContactsLoaded', { count: excelData.length })}
+                {' · '}
+                {language === 'en' ? `${waSentCount} sent` : `${waSentCount} wametumiwa`}
               </p>
+            </div>
+            <div className="flex rounded-lg border border-ui-border overflow-hidden text-[11px] font-bold">
+              {(['invite', 'reminder'] as const).map(k => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setWaKind(k)}
+                  className={`px-3 py-1.5 cursor-pointer transition-colors ${waKind === k ? 'bg-emerald-600 text-white' : 'bg-ui-card text-ui-muted hover:bg-ui-bg'}`}
+                >
+                  {k === 'invite'
+                    ? (language === 'en' ? 'Invitation' : 'Mwaliko')
+                    : (language === 'en' ? 'Reminder' : 'Kikumbusha')}
+                </button>
+              ))}
             </div>
           </div>
 
-          {backendOffline && (
-            <div className="flex gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs animate-toast-in">
-              <WifiOff className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
-              <div>
-                <p className="font-semibold">{tr('waOfflineTitle')}</p>
-                <p className="text-amber-700 mt-0.5">{tr('waOfflineDesc')}</p>
-              </div>
-            </div>
-          )}
+          <p className="text-[11px] text-ui-muted leading-relaxed">
+            {language === 'en'
+              ? 'Tap "Send on WhatsApp" for each guest. WhatsApp opens with the message ready — press send there. Attach the card image from the download buttons above if you want to include it.'
+              : 'Bonyeza "Tuma WhatsApp" kwa kila mgeni. WhatsApp itafunguka na ujumbe tayari — bonyeza tuma humo. Ambatisha picha ya kadi kutoka kwenye vitufe vya kupakua juu ukipenda.'}
+          </p>
 
-          {!backendOffline && (
-            <div className="rounded-xl border border-ui-border overflow-hidden">
-              <div className={`flex items-center gap-2.5 px-4 py-3 text-xs font-semibold ${
-                waStatus === "connected"
-                  ? "bg-emerald-50 border-b border-emerald-100 text-emerald-800"
-                  : waStatus === "checking"
-                  ? "bg-ui-bg border-b border-ui-border text-ui-muted"
-                  : "bg-orange-50 border-b border-orange-100 text-orange-800"
-              }`}>
-                {waStatus === "connected" && (
-                  <>
-                    <span className="relative flex h-2.5 w-2.5">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
-                    </span>
-                    {tr('waConnected')}
-                  </>
-                )}
-                {waStatus === "checking" && (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-ui-muted" />
-                    {tr('waChecking')}
-                  </>
-                )}
-                {waStatus === "disconnected" && (
-                  <>
-                    <Smartphone className="w-3.5 h-3.5 text-orange-600" />
-                    {tr('waDisconnected')}
-                  </>
-                )}
-              </div>
-
-              {waStatus === "disconnected" && (
-                <div className="p-4 space-y-3 bg-ui-card">
-                  <div className="flex gap-3 text-xs text-ui-text bg-ui-bg rounded-lg p-3 border border-ui-border">
-                    <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-                    <div>
-                      <p className="font-semibold">{tr('waHowTo')}</p>
-                      <p className="mt-1">{tr('waHowToDesc')}</p>
-                    </div>
+          <ul className="divide-y divide-ui-border rounded-xl border border-ui-border max-h-96 overflow-y-auto bg-ui-card">
+            {excelData.map((c, i) => {
+              const link = buildWaLink(c);
+              const sent = waSent.has(waKey(c));
+              return (
+                <li key={`${c.phone}-${i}`} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-ui-text truncate flex items-center gap-1.5">
+                      {sent && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
+                      {c.originalName || c.name}
+                    </p>
+                    <p className="text-[11px] text-ui-muted font-mono">{c.phone}</p>
                   </div>
-                  {qrCode ? (
-                    <div className="flex justify-center">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={qrCode} alt="WhatsApp QR Code" className="w-48 h-48 rounded-xl border-4 border-emerald-100 shadow-md" />
-                    </div>
+                  {link ? (
+                    <a
+                      href={link}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => markWaSent(c)}
+                      className={`shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold transition-all active:scale-[0.98] ${
+                        sent
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                          : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      }`}
+                    >
+                      <Send className="w-3.5 h-3.5 rotate-45" />
+                      {sent
+                        ? (language === 'en' ? 'Sent · resend' : 'Imetumwa · tuma tena')
+                        : (language === 'en' ? 'Send on WhatsApp' : 'Tuma WhatsApp')}
+                    </a>
                   ) : (
-                    <div className="flex justify-center items-center h-48 bg-ui-bg rounded-xl border-2 border-dashed border-ui-border">
-                      <div className="text-center text-ui-muted text-xs">
-                        <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2" />
-                        <p>{tr('waitingQR')}</p>
-                      </div>
-                    </div>
+                    <span className="shrink-0 text-[11px] text-red-500 font-semibold">
+                      {language === 'en' ? 'Invalid number' : 'Namba si sahihi'}
+                    </span>
                   )}
-                </div>
-              )}
-            </div>
-          )}
+                </li>
+              );
+            })}
+          </ul>
 
-          <button
-            id="btn-bulk-send"
-            onClick={handleBulkSend}
-            disabled={waStatus !== "connected" || isSending || backendOffline}
-            className="w-full flex items-center justify-center gap-2.5 py-4 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-stone-300 disabled:cursor-not-allowed text-white font-bold text-sm transition-all shadow-md hover:shadow-lg active:scale-[0.98] cursor-pointer"
-          >
-            {isSending ? (
-              <>
-                <Loader2 className="w-5 h-5 animate-spin" />
-                {tr('bulkSendProgress')}
-              </>
-            ) : (
-              <>
-                <Send className="w-5 h-5 rotate-45" />
-                {tr('bulkSendButton', { count: excelData.length })}
-              </>
-            )}
-          </button>
-
-          {waStatus === "disconnected" && !backendOffline && (
-            <p className="text-xs text-center text-orange-600 font-medium">
-              {tr('connectFirst')}
-            </p>
+          {waSentCount > 0 && (
+            <button
+              type="button"
+              onClick={resetWaSent}
+              className="text-[11px] text-amber-600 hover:text-amber-800 font-semibold underline underline-offset-2 cursor-pointer"
+            >
+              ↺ {language === 'en' ? 'Clear sent marks' : 'Futa alama za waliotumiwa'}
+            </button>
           )}
         </div>
       )}
@@ -2063,413 +1561,6 @@ export default function ActionButtons({ data, cardRef, excelData, onUpdateData }
             <div className="bg-amber-50/50 border border-amber-100 rounded-xl px-4 py-2.5 w-full">
               <p className="text-[10px] text-stone-400 font-bold uppercase tracking-wider">{tr('guestBeingProcessed')}</p>
               <p className="text-sm font-serif font-black text-amber-900 truncate mt-0.5" title={batchProgress.name}>{batchProgress.name}</p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ═══════════════════════════════════════════════════
-          WHATSAPP BULK SEND PROGRESS MODAL
-      ═══════════════════════════════════════════════════ */}
-      {showModal && sendingProgress && (
-        <div className="fixed inset-0 bg-stone-900/75 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden animate-fade-slide-in">
-
-            {/* ── Header with steps ── */}
-            <div className="bg-gradient-to-br from-emerald-600 to-emerald-700 px-6 pt-5 pb-5">
-              <div className="flex items-start justify-between gap-3 mb-5">
-                <div className="flex items-center gap-2.5 text-white min-w-0">
-                  <MessageSquare className="w-5 h-5 shrink-0" />
-                  <div className="min-w-0">
-                    <h3 className="font-bold text-sm leading-tight">
-                      {isCancelled
-                        ? (language === 'en' ? 'Send cancelled' : 'Utumaji umesimamishwa')
-                        : currentStep === 1
-                          ? (language === 'en' ? 'Preparing cards…' : 'Kuandaa kadi…')
-                          : currentStep === 2
-                            ? (language === 'en' ? 'Sending messages…' : 'Kutuma ujumbe…')
-                            : (language === 'en' ? 'Send complete' : 'Kutuma kumekamilika')}
-                    </h3>
-                    <p className="text-emerald-100 text-[11px] mt-0.5 truncate">
-                      {currentStep === 1 && captureProgress
-                        ? (language === 'en'
-                          ? `${captureProgress.current} of ${captureProgress.total} cards ready`
-                          : `Kadi ${captureProgress.current} kati ya ${captureProgress.total} zimeandaliwa`)
-                        : currentStep === 2
-                          ? (language === 'en'
-                            ? `${sendingProgress.sent} of ${sendingProgress.total} sent`
-                            : `${sendingProgress.sent} kati ya ${sendingProgress.total} zimetumwa`)
-                          : isCancelled
-                            ? (language === 'en' ? 'Process stopped by user' : 'Mchakato ulisimamishwa na mtumiaji')
-                            : (language === 'en'
-                              ? `${sendingProgress.success} sent · ${sendingProgress.failed} failed`
-                              : `${sendingProgress.success} zimetumwa · ${sendingProgress.failed} zimeshindwa`)}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Cancel / Close */}
-                {!sendingProgress.done ? (
-                  <button
-                    onClick={handleCancelBulkSend}
-                    className="flex items-center gap-1.5 shrink-0 bg-white/15 hover:bg-white/25 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                    {language === 'en' ? 'Cancel' : 'Simama'}
-                  </button>
-                ) : (
-                  <button
-                    onClick={closeModal}
-                    className="shrink-0 text-white/70 hover:text-white p-1.5 rounded-lg hover:bg-white/15 transition-all cursor-pointer"
-                  >
-                    <X className="w-5 h-5" />
-                  </button>
-                )}
-              </div>
-
-              {/* Step indicators */}
-              <div className="flex items-center">
-                {/* Step 1 */}
-                <div className="flex flex-col items-center gap-1">
-                  <div className={`w-8 h-8 rounded-full border-2 flex items-center justify-center transition-all ${
-                    currentStep > 1 ? 'bg-white border-white text-emerald-700' : 'border-white bg-white/20 text-white'
-                  }`}>
-                    {currentStep > 1
-                      ? <CheckCircle2 className="w-4 h-4" />
-                      : <Loader2 className="w-4 h-4 animate-spin" />}
-                  </div>
-                  <span className="text-[10px] font-semibold text-white whitespace-nowrap">
-                    {language === 'en' ? 'Prepare' : 'Kuandaa'}
-                  </span>
-                </div>
-
-                {/* Connector 1→2 */}
-                <div className={`flex-1 h-0.5 mx-2 mb-4 rounded-full transition-all duration-500 ${currentStep > 1 ? 'bg-white' : 'bg-white/30'}`} />
-
-                {/* Step 2 */}
-                <div className="flex flex-col items-center gap-1">
-                  <div className={`w-8 h-8 rounded-full border-2 flex items-center justify-center transition-all ${
-                    currentStep === 3 && !isCancelled ? 'bg-white border-white text-emerald-700'
-                    : currentStep === 3 && isCancelled ? 'bg-orange-400/30 border-orange-300 text-orange-200'
-                    : currentStep === 2 ? 'border-white bg-white/20 text-white'
-                    : 'border-white/30 bg-transparent text-white/40'
-                  }`}>
-                    {currentStep === 3 && !isCancelled ? <CheckCircle2 className="w-4 h-4" />
-                    : currentStep === 3 && isCancelled ? <X className="w-4 h-4" />
-                    : currentStep === 2 ? <Loader2 className="w-4 h-4 animate-spin" />
-                    : <span className="text-xs font-bold">2</span>}
-                  </div>
-                  <span className={`text-[10px] font-semibold whitespace-nowrap ${
-                    currentStep >= 2 ? (currentStep === 3 && isCancelled ? 'text-orange-200' : 'text-white') : 'text-white/40'
-                  }`}>
-                    {language === 'en' ? 'Send' : 'Tuma'}
-                  </span>
-                </div>
-
-                {/* Connector 2→3 */}
-                <div className={`flex-1 h-0.5 mx-2 mb-4 rounded-full transition-all duration-500 ${currentStep === 3 && !isCancelled ? 'bg-white' : 'bg-white/30'}`} />
-
-                {/* Step 3 */}
-                <div className="flex flex-col items-center gap-1">
-                  <div className={`w-8 h-8 rounded-full border-2 flex items-center justify-center transition-all ${
-                    currentStep === 3 && !isCancelled ? 'bg-white border-white text-emerald-700'
-                    : currentStep === 3 && isCancelled ? 'bg-orange-400/30 border-orange-300 text-orange-200'
-                    : 'border-white/30 bg-transparent text-white/40'
-                  }`}>
-                    {currentStep === 3 && !isCancelled ? <CheckCircle2 className="w-4 h-4" />
-                    : currentStep === 3 && isCancelled ? <span className="text-sm font-bold">!</span>
-                    : <span className="text-xs font-bold">3</span>}
-                  </div>
-                  <span className={`text-[10px] font-semibold whitespace-nowrap ${
-                    currentStep === 3 ? (isCancelled ? 'text-orange-200' : 'text-white') : 'text-white/40'
-                  }`}>
-                    {currentStep === 3 && isCancelled
-                      ? (language === 'en' ? 'Stopped' : 'Imesimama')
-                      : (language === 'en' ? 'Done' : 'Imekamilika')}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* ── Body ── */}
-            <div className="p-6 space-y-5">
-
-              {/* ── CANCELLED notice ── */}
-              {isCancelled && (
-                <div className="flex items-center gap-3 p-4 bg-orange-50 rounded-xl border border-orange-200 animate-toast-in">
-                  <AlertTriangle className="w-5 h-5 text-orange-500 shrink-0" />
-                  <div>
-                    <p className="font-semibold text-orange-800 text-sm">
-                      {language === 'en' ? 'Send was cancelled' : 'Utumaji umesimamishwa'}
-                    </p>
-                    <p className="text-xs text-orange-600 mt-0.5">
-                      {language === 'en'
-                        ? `${sendingProgress.success} message(s) were sent before cancellation.`
-                        : `Ujumbe ${sendingProgress.success} ulitumwa kabla ya kusimama.`}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {/* ── STEP 1: Capture phase ── */}
-              {captureProgress && !isCancelled && (
-                <div className="space-y-4">
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-semibold text-stone-600">
-                      <span>
-                        {language === 'en'
-                          ? `Preparing image ${captureProgress.current} of ${captureProgress.total}`
-                          : `Kuandaa picha ${captureProgress.current} kati ya ${captureProgress.total}`}
-                      </span>
-                      <span className="text-amber-700 font-bold">
-                        {captureProgress.total > 0 ? Math.round((captureProgress.current / captureProgress.total) * 100) : 0}%
-                      </span>
-                    </div>
-                    <div className="w-full bg-stone-100 rounded-full h-3 overflow-hidden">
-                      <div
-                        className="h-3 rounded-full bg-amber-500 transition-all duration-300"
-                        style={{ width: `${captureProgress.total > 0 ? Math.round((captureProgress.current / captureProgress.total) * 100) : 0}%` }}
-                      />
-                    </div>
-                  </div>
-                  <div className="bg-amber-50 border border-amber-100 rounded-xl px-4 py-3">
-                    <p className="text-[10px] text-amber-600 font-bold uppercase tracking-wider">
-                      {language === 'en' ? 'Placing name on card' : 'Kuweka jina kwenye kadi'}
-                    </p>
-                    <p className="text-sm font-bold text-amber-900 mt-0.5 truncate">
-                      {captureProgress.name || '…'}
-                    </p>
-                  </div>
-                  <p className="text-[11px] text-stone-400 text-center flex items-center justify-center gap-1.5">
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                    {language === 'en' ? 'Please keep this window open…' : 'Tafadhali usifunge dirisha hili…'}
-                  </p>
-                </div>
-              )}
-
-              {/* ── STEP 2: Sending phase ── */}
-              {!captureProgress && !sendingProgress.done && !isCancelled && (
-                <>
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-xs font-semibold text-stone-600">
-                      <span>
-                        {language === 'en'
-                          ? `Sending ${sendingProgress.sent} of ${sendingProgress.total}`
-                          : `Kutuma ${sendingProgress.sent} kati ya ${sendingProgress.total}`}
-                      </span>
-                      <span className="text-emerald-700 font-bold">{pct}%</span>
-                    </div>
-                    <div className="w-full bg-stone-100 rounded-full h-3 overflow-hidden">
-                      <div
-                        className="h-3 rounded-full animate-progress-pulse transition-all duration-500"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </div>
-
-                  {sendingProgress.current && (
-                    <div className="bg-emerald-50 border border-emerald-100 rounded-xl px-4 py-3">
-                      <p className="text-[10px] text-emerald-600 font-bold uppercase tracking-wider">
-                        {language === 'en' ? 'Sending to' : 'Inatumia kwa'}
-                      </p>
-                      <p className="text-sm font-bold text-emerald-900 mt-0.5 truncate">{sendingProgress.current}…</p>
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="flex items-center gap-2.5 bg-emerald-50 rounded-xl p-3 border border-emerald-100">
-                      <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                      <div>
-                        <p className="text-[10px] text-emerald-600 font-bold">{tr('successCount')}</p>
-                        <p className="text-xl font-black text-emerald-700">{sendingProgress.success}</p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2.5 bg-red-50 rounded-xl p-3 border border-red-100">
-                      <XCircle className="w-5 h-5 text-red-500 shrink-0" />
-                      <div>
-                        <p className="text-[10px] text-red-500 font-bold">{tr('failedCount')}</p>
-                        <p className="text-xl font-black text-red-600">{sendingProgress.failed}</p>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 text-xs text-stone-500">
-                    <Clock className="w-3.5 h-3.5" />
-                    <span>{tr('timeRemaining')} <strong className="text-stone-700">{estimatedRemaining}</strong></span>
-                  </div>
-                </>
-              )}
-
-              {/* ── STEP 3: Complete / cancelled ── */}
-              {sendingProgress.done && (
-                <div className="space-y-4">
-                  {!isCancelled && (
-                    <>
-                      <div className="flex items-center gap-2.5">
-                        <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
-                        <div>
-                          <p className="font-bold text-stone-800 text-sm">{tr('bulkSendComplete')}</p>
-                          <p className="text-xs text-stone-500 mt-0.5">
-                            {tr('bulkSendSuccess', { count: sendingProgress.success })}
-                            {sendingProgress.failed > 0 && `, ${tr('bulkSendFailed', { count: sendingProgress.failed })}`}.
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-3">
-                        <div className="flex items-center gap-2 bg-emerald-50 rounded-xl p-3 border border-emerald-100">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                          <div>
-                            <p className="text-[10px] text-emerald-600 font-bold">{tr('successCount')}</p>
-                            <p className="text-lg font-black text-emerald-700">{sendingProgress.success}</p>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2 bg-red-50 rounded-xl p-3 border border-red-100">
-                          <XCircle className="w-4 h-4 text-red-500 shrink-0" />
-                          <div>
-                            <p className="text-[10px] text-red-500 font-bold">{tr('failedCount')}</p>
-                            <p className="text-lg font-black text-red-600">{sendingProgress.failed}</p>
-                          </div>
-                        </div>
-                      </div>
-                    </>
-                  )}
-
-                  {/* Failed contacts */}
-                  {failures.length > 0 && (
-                    <div className="space-y-2">
-                      <p className="text-xs font-bold text-red-600 flex items-center gap-1">
-                        <XCircle className="w-3.5 h-3.5" />
-                        {tr('failedList', { count: failures.length })}
-                      </p>
-                      <div className="max-h-40 overflow-y-auto rounded-xl border border-red-100 divide-y divide-red-50">
-                        {failures.map((f, i) => (
-                          <div key={i} className="px-3 py-2 bg-red-50/50 text-xs">
-                            <div className="flex items-center justify-between">
-                              <span className="font-semibold text-stone-800">{f.name}</span>
-                              <span className="font-mono text-stone-500">{f.phone}</span>
-                            </div>
-                            <p className="text-red-500 mt-0.5">{f.reason}</p>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* SMS fallback */}
-                  {failures.length > 0 && !smsFallbackDismissed && smsFallbackResult === null && !isCancelled && (
-                    <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-4 space-y-3 animate-toast-in">
-                      <div className="flex items-start gap-2.5">
-                        <span className="text-xl shrink-0">📱</span>
-                        <div>
-                          <p className="font-bold text-amber-900 text-sm flex items-center gap-2">
-                            {tr('smsFallbackTitle')}
-                            <span className="font-mono font-bold text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
-                              {smsSenderId}
-                            </span>
-                          </p>
-                          <p className="text-xs text-amber-800 mt-1">
-                            {tr('smsFallbackDesc', { count: failures.length })}
-                          </p>
-                        </div>
-                      </div>
-                      {!smsFallbackSending ? (
-                        <div className="space-y-2">
-                          <div className="grid grid-cols-2 gap-1.5">
-                            {(['short', 'detailed'] as const).map(style => (
-                              <button
-                                key={style}
-                                type="button"
-                                onClick={() => setSmsFallbackMessageStyle(style)}
-                                className={`text-left px-2.5 py-2 rounded-lg border-2 transition-all cursor-pointer ${
-                                  smsFallbackMessageStyle === style ? 'border-amber-500 bg-amber-50' : 'border-stone-200 bg-white hover:border-amber-200'
-                                }`}
-                              >
-                                <div className="flex items-center gap-1.5">
-                                  <div className={`w-3 h-3 rounded-full border-2 shrink-0 flex items-center justify-center ${smsFallbackMessageStyle === style ? 'border-amber-500' : 'border-stone-400'}`}>
-                                    {smsFallbackMessageStyle === style && <div className="w-1 h-1 rounded-full bg-amber-500" />}
-                                  </div>
-                                  <span className={`text-[10px] font-bold ${smsFallbackMessageStyle === style ? 'text-amber-800' : 'text-stone-700'}`}>
-                                    {style === 'short' ? (language === 'en' ? 'Short' : 'Mfupi') : (language === 'en' ? 'Detailed' : 'Kamili')}
-                                  </span>
-                                </div>
-                                <p className="text-[9px] text-stone-400 pl-4.5 mt-0.5">
-                                  {style === 'short' ? '~120 chars · TZS 16' : '~280 chars · TZS 32'}
-                                </p>
-                              </button>
-                            ))}
-                          </div>
-                          <div className="flex flex-col sm:flex-row gap-2">
-                            <button
-                              onClick={handleSmsFallback}
-                              className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs transition-all cursor-pointer"
-                            >
-                              <Send className="w-3.5 h-3.5 rotate-45" />
-                              {tr('smsFallbackYes', { count: failures.length })}
-                            </button>
-                            <button
-                              onClick={() => setSmsFallbackDismissed(true)}
-                              className="flex-1 flex items-center justify-center py-2.5 px-4 rounded-xl border border-stone-300 text-stone-600 hover:bg-stone-50 font-semibold text-xs transition-all cursor-pointer"
-                            >
-                              {tr('smsFallbackNo')}
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-2 text-xs text-amber-800 font-semibold">
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          {tr('smsFallbackSending', { count: failures.length })}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {smsFallbackResult !== null && (
-                    <div className="rounded-xl border border-stone-200 p-3 space-y-2 text-xs animate-toast-in">
-                      <p className="flex items-center gap-1.5 text-emerald-700 font-semibold">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        {tr('smsFallbackSentResult', { count: smsFallbackResult.sent })}
-                      </p>
-                      {smsFallbackResult.failed > 0 && (
-                        <p className="flex items-center gap-1.5 text-red-600 font-semibold">
-                          <XCircle className="w-3.5 h-3.5" />
-                          {tr('smsFallbackFailedResult', { count: smsFallbackResult.failed })}
-                        </p>
-                      )}
-                      <button
-                        type="button"
-                        onClick={checkSmsDelivery}
-                        disabled={checkingDelivery}
-                        className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-700 hover:text-amber-900 border border-amber-200 hover:border-amber-400 hover:bg-amber-50 rounded-lg px-2.5 py-1.5 transition-all cursor-pointer disabled:opacity-50"
-                      >
-                        {checkingDelivery ? <Loader2 className="w-3 h-3 animate-spin" /> : '🔍'}
-                        {language === 'en' ? 'Check Delivery Status' : 'Angalia Hali ya Kufikishwa'}
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Action buttons */}
-                  <div className="flex flex-col sm:flex-row gap-2.5 pt-2 border-t border-stone-100">
-                    {failures.length > 0 && (
-                      <button
-                        onClick={downloadFailedContacts}
-                        className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-800 font-semibold text-xs transition-all cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        {tr('downloadFailed')}
-                      </button>
-                    )}
-                    <button
-                      onClick={closeModal}
-                      className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs transition-all cursor-pointer"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      {tr('finish')}
-                    </button>
-                  </div>
-                </div>
-              )}
-
             </div>
           </div>
         </div>

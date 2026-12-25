@@ -134,19 +134,8 @@ export const translations = {
     whatsappHint: '* Kitufe hiki kitafungua mazungumzo ya WhatsApp na kutuma ujumbe uliotengenezwa tayari kwa Kiswahili.',
 
     // WhatsApp bulk
-    bulkSendTitle: 'Tuma Kadi kwa Wingi kupitia WhatsApp',
+    bulkSendTitle: 'Tuma kupitia WhatsApp (mgeni mmoja mmoja)',
     bulkContactsLoaded: 'Watu {count} wameandikwa kwenye Excel',
-    waOfflineTitle: 'Huduma ya kutuma haipo mtandaoni sasa',
-    waOfflineDesc: 'Pakua kadi na uitumie manually. Au anza seva ya backend na ubadilishe NEXT_PUBLIC_BACKEND_URL kwenye .env.local.',
-    waConnected: 'WhatsApp Imeunganishwa ✓',
-    waDisconnected: 'WhatsApp haijaunganishwa — Scan QR Code hapa chini',
-    waChecking: 'Inakagua hali ya WhatsApp...',
-    waHowTo: 'Jinsi ya Kuunganisha WhatsApp:',
-    waHowToDesc: 'Fungua WhatsApp → Vifaa Vilivyounganishwa → Unganisha Kifaa → Scan QR Code hii',
-    waitingQR: 'Inasubiri QR Code...',
-    bulkSendButton: 'Tuma Kadi kwa Watu {count} Moja kwa Moja',
-    bulkSendProgress: 'Inatuma...',
-    connectFirst: '↑ Unganisha WhatsApp kwanza kwa scan QR Code hapo juu',
 
     // Modal — capture phase
     bulkPrepTitle: 'Inaandaa Picha za Kadi...',
@@ -166,9 +155,6 @@ export const translations = {
 
     // Modal — completion
     bulkSendComplete: 'Kutuma Kumekamilika!',
-    bulkSendSuccess: 'Kadi {count} zimetumwa kwa mafanikio',
-    bulkSendFailed: '{count} zimeshindwa',
-    failedList: 'Orodha ya Waliopungukiwa ({count}):',
     downloadFailed: 'Pakua Orodha ya Waliopungukiwa',
 
     // Batch export overlay
@@ -197,13 +183,6 @@ export const translations = {
     smsFailedCount: 'Zimeshindwa: {count}',
 
     // SMS fallback
-    smsFallbackTitle: 'Tuma SMS kwa Waliopungukiwa',
-    smsFallbackDesc: 'Watu {count} hawakupokea kadi kwa WhatsApp. Ungependa kutuma SMS badala yake?',
-    smsFallbackYes: 'Tuma SMS kwa Watu {count}',
-    smsFallbackNo: 'Hapana, Asante',
-    smsFallbackSending: 'Inatuma SMS {count}...',
-    smsFallbackSentResult: 'SMS {count} zimetumwa.',
-    smsFallbackFailedResult: '{count} hazikutumwa.',
 
     // Footer
     footerMadeWith: 'Imetengenezwa kwa',
@@ -358,19 +337,8 @@ export const translations = {
     whatsappHint: '* This button opens a WhatsApp conversation with a pre-written message.',
 
     // WhatsApp bulk
-    bulkSendTitle: 'Bulk Send via WhatsApp',
+    bulkSendTitle: 'Send via WhatsApp (guest by guest)',
     bulkContactsLoaded: '{count} people loaded from Excel',
-    waOfflineTitle: 'Sending service is currently offline',
-    waOfflineDesc: 'Download cards and share manually. Or start the backend server and update NEXT_PUBLIC_BACKEND_URL in .env.local.',
-    waConnected: 'WhatsApp Connected ✓',
-    waDisconnected: 'WhatsApp not connected — Scan QR Code below',
-    waChecking: 'Checking WhatsApp status...',
-    waHowTo: 'How to Connect WhatsApp:',
-    waHowToDesc: 'Open WhatsApp → Linked Devices → Link a Device → Scan this QR Code',
-    waitingQR: 'Waiting for QR Code...',
-    bulkSendButton: 'Send Cards to {count} People',
-    bulkSendProgress: 'Sending...',
-    connectFirst: '↑ Connect WhatsApp first by scanning the QR Code above',
 
     // Modal — capture phase
     bulkPrepTitle: 'Preparing Card Images...',
@@ -390,9 +358,6 @@ export const translations = {
 
     // Modal — completion
     bulkSendComplete: 'Sending Complete!',
-    bulkSendSuccess: '{count} cards sent successfully',
-    bulkSendFailed: '{count} failed',
-    failedList: 'Failed Recipients ({count}):',
     downloadFailed: 'Download Failed List',
 
     // Batch export overlay
@@ -421,13 +386,6 @@ export const translations = {
     smsFailedCount: 'Failed: {count}',
 
     // SMS fallback
-    smsFallbackTitle: 'Send SMS to Failed Recipients',
-    smsFallbackDesc: '{count} people did not receive the card via WhatsApp. Would you like to send SMS instead?',
-    smsFallbackYes: 'Send SMS to {count} People',
-    smsFallbackNo: 'No, Thank You',
-    smsFallbackSending: 'Sending {count} SMS messages...',
-    smsFallbackSentResult: '{count} SMS messages sent.',
-    smsFallbackFailedResult: '{count} failed to send.',
 
     // Footer
     footerMadeWith: 'Made with',
